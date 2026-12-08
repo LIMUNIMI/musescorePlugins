@@ -38,69 +38,35 @@ MuseScore {
     property color bgColor: "#ffb347"      // orange
     property color textColor: "#404040"    // dark gray
 
+    /** Convert a local file URL to a native path without dropping Unix roots. */
     function localPathFromUrl(url) {
         var path = url.toString()
-        path = path.replace("file:///", "")
-        path = path.replace("file://", "")
-        path = path.replace(/^\/(.:\/)(.*)$/, "$1$2")
+        if (!/^file:\/\//i.test(path))
+            return path
+        path = path.replace(/^file:\/\/localhost\//i, "file:///")
+        if (/^file:\/\/\//i.test(path)) {
+            path = path.substring(7)
+            path = path.replace(/^\/([A-Za-z]:\/)/, "$1")
+        } else {
+            path = "//" + path.substring(7)
+        }
         return decodeURIComponent(path)
     }
 
-    function directoryName(path) {
-        if (!path)
-            return ""
-
-        path = path.toString().replace(/\\/g, "/")
-        var lastSlash = path.lastIndexOf("/")
-        if (lastSlash <= 0)
-            return ""
-
-        return path.substring(0, lastSlash)
-    }
-
-    function scoreDirectory() {
-        // Prefer the directory of the currently opened score. This is user-independent
-        // and works on Windows, macOS and Linux when the score has been saved.
-        try {
-            if (curScore) {
-                if (curScore.path)
-                    return directoryName(curScore.path)
-                if (curScore.filePath)
-                    return directoryName(curScore.filePath)
-            }
-        } catch (e) {
-            console.log("Cannot read current score path: " + e)
-        }
-
-        return ""
-    }
-
-    function conventionalMuseScoreScoresDirectory() {
-        // Strategy 2: use MuseScore's conventional Scores folder.
-        // FileIO.homePath() is provided by the MuseScore FileIO plugin API and
-        // returns the current user's home directory, avoiding hard-coded usernames.
-        try {
-            var home = xmlWriter.homePath()
-            if (home) {
-                home = home.toString().replace(/\\/g, "/")
-                return home + "/Documents/MuseScore4/Scores"
-            }
-        } catch (e) {
-            console.log("Cannot read FileIO.homePath(): " + e)
-        }
-
-        return ""
-    }
-
+    /** Prefer the configured Scores path when exposed, otherwise the plugin folder. */
     function defaultExportDirectory() {
-        // Prefer the conventional MuseScore user Scores folder.
-        var conventionalDir = conventionalMuseScoreScoresDirectory()
-        if (conventionalDir !== "")
-            return conventionalDir
+        if (typeof xmlWriter.userProjectsPath === "function") {
+            var scoresPath = xmlWriter.userProjectsPath()
+            if (scoresPath)
+                return scoresPath
+        }
 
-        // Fallback: use the current score folder, if the score has already been saved.
-        return scoreDirectory()
+        // MuseScore 4.7.8 has no configured-path getters. Install this plugin in
+        // Settings > Folders > Plugins so this fallback is inside an allowed folder.
+        return localPathFromUrl(Qt.resolvedUrl("."))
     }
+
+    property string lastWriteError: ""
 
     Rectangle {
         anchors.fill: parent
@@ -217,10 +183,6 @@ MuseScore {
 	// Metadata is declared above, not in Component.onCompleted, because MuseScore
 	// reads title, categoryCode and thumbnailName before executing the plugin.
 	
-	Component.onDestruction: {
-		settings.exportDirectory = textFieldFilePath.text
-	}
-	
 	onRun: {
 		// check MuseScore version
         if (!(mscoreMajorVersion >= 4)) {
@@ -269,7 +231,15 @@ MuseScore {
 		console.log("Export to " + filename)
 		xmlWriter.source = filename
 		console.log("Writing XML...")
-		xmlWriter.write(xml)
+		lastWriteError = ""
+		if (!xmlWriter.write(xml)) {
+			var message = qsTr("Could not save the exported file:\n%1\n\nUse an existing folder configured in MuseScore Settings > Folders (for example, Scores or Plugins), and check that it is writable.").arg(filename)
+			if (lastWriteError)
+				message += "\n\n" + lastWriteError
+			console.log(message)
+			errorDialog.openErrorDialog(message)
+			return
+		}
 		console.log("Conversion performed")
 		endDialog.open()
 	}
@@ -1166,7 +1136,10 @@ if ((note.accidentalType*1 + 1) == (Accidental.SHARP*1 + 1))
 
 FileIO {
 		id: xmlWriter
-		onError: function(msg) { console.log(msg + "  Filename = " + xmlWriter.source) }
+		onError: function(msg) {
+			lastWriteError = msg
+			console.log(msg + "  Filename = " + xmlWriter.source)
+		}
 	}
 	
 		MessageDialog {
@@ -1288,7 +1261,7 @@ FileIO {
 
 	TextField {
 		id: textFieldFilePath
-		placeholderText: qsTr("default: MuseScore4/Scores; edit if needed")
+		placeholderText: qsTr("existing folder from Settings > Folders")
 		anchors.top: labelFileName.bottom
 		anchors.left: labelFilePath.right
 		anchors.topMargin: smallSpace
